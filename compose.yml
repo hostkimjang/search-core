@@ -1,0 +1,73 @@
+name: search-core
+
+services:
+  searchxng:
+    # previous-image: searxng/searxng:2026.4.22-74f1ca203@sha256:37c616a774b90fb5df9239eb143f1b11866ddf7b830cd1ebcca6ba11b38cc2bf
+    image: searxng/searxng:2026.11.17-cf3c20177@sha256:47f9f764a453752574d117f6d77d40a1168fe3c95cb9e117cbc6aa6b295831c3
+    pull_policy: missing
+    restart: unless-stopped
+    environment:
+      SEARXNG_SECRET: "${SEARXNG_SECRET:?Generate the key with python tools/search_core.py env}"
+      SEARXNG_BASE_URL: http://localhost:19400/
+      PYTHONPYCACHEPREFIX: /tmp/searxng-pycache
+    volumes:
+      - ./docker/search-core/searxng/settings.yml:/etc/searxng/settings.yml:ro
+      - ./docker/search-core/searxng/engines/naver.py:/usr/local/searxng/searx/engines/naver.py:ro
+    ports:
+      - "127.0.0.1:19400:8080"
+
+  mcp-bridge:
+    build:
+      context: .
+      dockerfile: docker/mcp-bridge/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - searchxng
+    environment:
+      MCP_PORT: "3333"
+      SEARCHXNG_URL: http://searchxng:8080
+      SEARCHXNG_URLS: http://searchxng:8080
+      MCP_DISCOVER_PUBLIC_INSTANCES: "0"
+      MCP_DIRECT_SEARCH_FALLBACK: "0"
+      MCP_SEARCH_ENGINES: "${MCP_SEARCH_ENGINES:-bing,naver}"
+      MCP_SEARCH_FALLBACK_ENGINES: "${MCP_SEARCH_FALLBACK_ENGINES:-bing,naver}"
+      MCP_SEARCH_OPTIONAL_ENGINES: "${MCP_SEARCH_OPTIONAL_ENGINES:-}"
+      MCP_SEARCH_OPTIONAL_BUCKET: "${MCP_SEARCH_OPTIONAL_BUCKET:-8}"
+      MCP_SEARCH_OPTIONAL_REFILL_SEC: "${MCP_SEARCH_OPTIONAL_REFILL_SEC:-240}"
+      MCP_SEARCH_OPTIONAL_COOLDOWN_SEC: "${MCP_SEARCH_OPTIONAL_COOLDOWN_SEC:-900}"
+      MCP_SEARCH_OPTIONAL_COOLDOWN_MAX_SEC: "${MCP_SEARCH_OPTIONAL_COOLDOWN_MAX_SEC:-7200}"
+      MCP_SEARCH_LANGUAGE: "${MCP_SEARCH_LANGUAGE:-ko-KR}"
+      MCP_SEARCH_MAX_RETRIES: "${MCP_SEARCH_MAX_RETRIES:-1}"
+      MCP_SEARCH_MAX_PAGES: "${MCP_SEARCH_MAX_PAGES:-2}"
+      MCP_SEARCH_TIMEOUT_SEC: "${MCP_SEARCH_TIMEOUT_SEC:-20}"
+      MCP_SEARCH_RETRY_ON_EMPTY: "${MCP_SEARCH_RETRY_ON_EMPTY:-1}"
+      MCP_SEARCH_SOFT_FAIL: "${MCP_SEARCH_SOFT_FAIL:-1}"
+      MCP_OPENSERP_GOOGLE_URL: "${MCP_OPENSERP_GOOGLE_URL:-}"
+      MCP_OPENSERP_GOOGLE_TIMEOUT_SEC: "${MCP_OPENSERP_GOOGLE_TIMEOUT_SEC:-5}"
+      HEADLESS_SEARCH_URL: http://browser-search:8765/search
+      HEADLESS_SEARCH_ENABLED: "${HEADLESS_SEARCH_ENABLED:-0}"
+    ports:
+      - "127.0.0.1:19333:3333"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3333/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  browser-search:
+    profiles: ["browser"]
+    build:
+      context: .
+      dockerfile: docker/browser-search/Dockerfile
+    restart: unless-stopped
+    shm_size: 2gb
+    environment:
+      BROWSER_SEARCH_PROVIDER_ORDER: "${BROWSER_SEARCH_PROVIDER_ORDER:-cloak,naver}"
+      BROWSER_SEARCH_HEADLESS: "${BROWSER_SEARCH_HEADLESS:-1}"
+      BROWSER_SEARCH_HUMANIZE: "${BROWSER_SEARCH_HUMANIZE:-1}"
+      BROWSER_SEARCH_HUMAN_PRESET: "${BROWSER_SEARCH_HUMAN_PRESET:-default}"
+      BROWSER_SEARCH_WAIT_MS: "${BROWSER_SEARCH_WAIT_MS:-3000}"
+      BROWSER_SEARCH_GOOGLE_MIN_INTERVAL_SEC: "${BROWSER_SEARCH_GOOGLE_MIN_INTERVAL_SEC:-45}"
+      BROWSER_SEARCH_GOOGLE_JITTER_SEC: "${BROWSER_SEARCH_GOOGLE_JITTER_SEC:-15}"
+      BROWSER_SEARCH_BLOCK_COOLDOWN_SEC: "${BROWSER_SEARCH_BLOCK_COOLDOWN_SEC:-7200}"
+      CLOAKBROWSER_AUTO_UPDATE: "${CLOAKBROWSER_AUTO_UPDATE:-false}"

@@ -1,0 +1,26 @@
+{
+  "schema_version": "search_core_canary_v1",
+  "description": "SearXNG 버전 비교용 질의입니다. 파이프라인과 같은 엔진(google, bing, naver), 언어(ko-KR), 1페이지로 보냅니다. 결과 제목이나 요약에 정식 제목이 있거나 URL이 상세 페이지와 맞으면 적중으로 셉니다. 정식 제목은 slang_db와 공개된 행에서 가져왔습니다.",
+  "queries": [
+    {"id": "abbr_jukkaesu", "kind": "abbreviation", "query": "죽깨수", "expect": {"titles": ["죽었다 깨어도 수선"], "urls": ["novelpia.com/novel/233173"]}},
+    {"id": "abbr_manggyemseong", "kind": "abbreviation", "query": "망겜성", "expect": {"titles": ["망겜의 성기사"], "urls": ["productno=4075402"]}},
+    {"id": "abbr_jeuksamurim", "kind": "abbreviation", "query": "즉사무림", "expect": {"titles": ["즉사기 들고 무림에 떨어지다"]}},
+    {"id": "abbr_gigyegongju", "kind": "abbreviation", "query": "기계공주", "expect": {"titles": ["헌터갤러리의 국가권력급 기계공주"]}},
+    {"id": "abbr_panchobeopsa", "kind": "abbreviation", "query": "판초법사", "expect": {"titles": ["판초우의의 마법사"]}},
+    {"id": "abbr_yeosinaeho", "kind": "abbreviation", "query": "여신애호", "expect": {"titles": ["여신이 나만 애호함"]}},
+    {"id": "abbr_asaenggal", "kind": "abbreviation", "query": "아생갤", "expect": {"titles": ["아카데미 생존 갤러리"]}},
+    {"id": "abbr_jeondoksi", "kind": "abbreviation", "query": "전독시", "expect": {"titles": ["전지적 독자 시점"]}},
+    {"id": "abbr_nahonrep", "kind": "abbreviation", "query": "나혼렙", "expect": {"titles": ["나 혼자만 레벨업"], "urls": ["productno=3207276"]}},
+    {"id": "abbr_majoajoajoa", "kind": "abbreviation", "query": "마좋좋좋", "expect": {"titles": ["마법 좋아좋아좋아"], "urls": ["novelpia.com/novel/326040"]}},
+    {"id": "abbr_yakmeokma", "kind": "abbreviation", "query": "약먹마", "expect": {"titles": ["약먹는 천재마법사"]}},
+    {"id": "abbr_gachapunk", "kind": "abbreviation", "query": "가챠펑크", "expect": {"titles": ["가챠 중독자의 퓨전펑크 생활"]}},
+    {"id": "abbr_platform_jukkaesu", "kind": "abbreviation_platform", "query": "죽깨수 노벨피아", "expect": {"titles": ["죽었다 깨어도 수선"], "urls": ["novelpia.com/novel/233173"]}},
+    {"id": "abbr_genre_jeuksamurim", "kind": "abbreviation_platform", "query": "즉사무림 웹소설", "expect": {"titles": ["즉사기 들고 무림에 떨어지다"]}},
+    {"id": "abbr_genre_panchobeopsa", "kind": "abbreviation_platform", "query": "판초법사 웹소설", "expect": {"titles": ["판초우의의 마법사"]}},
+    {"id": "title_jukeotda", "kind": "title", "query": "죽었다 깨어도 수선", "expect": {"titles": ["죽었다 깨어도 수선"], "urls": ["novelpia.com/novel/233173"]}},
+    {"id": "title_manggyem", "kind": "title", "query": "망겜의 성기사", "expect": {"titles": ["망겜의 성기사"], "urls": ["productno=4075402"]}},
+    {"id": "title_academy_gallery", "kind": "title", "query": "아카데미 생존 갤러리", "expect": {"titles": ["아카데미 생존 갤러리"]}},
+    {"id": "title_quoted_goedam", "kind": "title", "query": "\"괴담 호텔 탈출기\"", "expect": {"titles": ["괴담 호텔 탈출기"]}},
+    {"id": "site_novelpia_jukeotda", "kind": "site_operator", "query": "site:novelpia.com 죽었다 깨어도 수선", "expect": {"titles": ["죽었다 깨어도 수선"], "urls": ["novelpia.com/novel/233173"]}}
+  ]
+}

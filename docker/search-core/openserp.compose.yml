@@ -1,0 +1,30 @@
+# Google 수집기 비교 시험용. 기존 검색 스택과 다른 Compose 프로젝트로 실행한다.
+name: search-core-openserp
+
+services:
+  openserp:
+    build:
+      context: ./openserp
+    command: ["serve"]
+    restart: "no"
+    ports:
+      - "127.0.0.1:${OPENSERP_PILOT_PORT:-19490}:7000"
+    environment:
+      # raw 모드는 브라우저 없이 실행한다. 이 버전은 raw 모드에 고정 내부 제한을 적용한다.
+      OPENSERP_SERVER_RAW_REQUESTS: "true"
+      OPENSERP_SERVER_INSECURE: "false"
+      OPENSERP_APP_TIMEOUT: "10"
+      OPENSERP_APP_SAVE_LOG: "false"
+      OPENSERP_CACHE_TTL_SECONDS: "0"
+      OPENSERP_EXTRACT_ENABLED: "false"
+      OPENSERP_RESILIENCE_MAX_RETRIES: "0"
+      OPENSERP_RESILIENCE_ALLOW_ENDPOINT_FALLBACK: "false"
+      OPENSERP_PROXIES_ALLOW_REQUEST_PROXY_URL: "false"
+      OPENSERP_CAPTCHA_SOLVER_ENABLED: "false"
+      OPENSERP_CORS_ENABLED: "false"
+      OPENSERP_GOOGLE_RESOLVE_URLS: "false"
+      OPENSERP_YANDEX_DISABLED: "true"
+      OPENSERP_BAIDU_DISABLED: "true"
+      OPENSERP_ECOSIA_DISABLED: "true"
+      OPENSERP_BING_DISABLED: "true"
+      OPENSERP_DUCKDUCKGO_DISABLED: "true"

@@ -1,0 +1,61 @@
+name: search-core-warp
+
+services:
+  warp:
+    build: ./docker/warp
+    privileged: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:19401:8080"
+    environment:
+      WARP_LICENSE_KEY: ${SEARCH_CORE_WARP_LICENSE_KEY:-}
+      WARP_TUNNEL_PROTOCOL: ${SEARCH_CORE_WARP_TUNNEL_PROTOCOL:-}
+    volumes:
+      - warp-registration:/var/lib/cloudflare-warp
+      - warp-configuration:/etc/warp
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          curl --fail --silent --show-error --max-time 5
+          https://www.cloudflare.com/cdn-cgi/trace
+          | grep -Eq '^warp=(on|plus)$'
+      interval: 30s
+      timeout: 10s
+      retries: 4
+      start_period: 30s
+
+  searchxng:
+    network_mode: service:warp
+    ports: !reset []
+    networks: !reset []
+    depends_on:
+      warp:
+        condition: service_healthy
+        restart: true
+    environment:
+      SEARXNG_BASE_URL: http://127.0.0.1:19401/
+
+  browser-search:
+    network_mode: service:warp
+    ports: !reset []
+    networks: !reset []
+    depends_on:
+      warp:
+        condition: service_healthy
+        restart: true
+
+  mcp-bridge:
+    ports: !override
+      - "127.0.0.1:19334:3333"
+    environment:
+      SEARCHXNG_URL: http://warp:8080
+      SEARCHXNG_URLS: http://warp:8080
+      HEADLESS_SEARCH_URL: http://warp:8765/search
+      MCP_DIRECT_SEARCH_FALLBACK: "0"
+      MCP_DISCOVER_PUBLIC_INSTANCES: "0"
+      MCP_OPENSERP_GOOGLE_URL: ""
+
+volumes:
+  warp-registration:
+  warp-configuration:
