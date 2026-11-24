@@ -1673,7 +1673,10 @@ def _headless_health_ok() -> bool:
     try:
         url = HEADLESS_SEARCH_URL.rsplit("/", 1)[0].rstrip("/") + "/healthz"
         response = httpx.get(url, timeout=2.0)
-        return response.status_code == 200
+        if response.status_code != 200:
+            return False
+        payload = response.json()
+        return isinstance(payload, dict) and payload.get("status") == "ok"
     except Exception:
         return False
 
