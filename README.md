@@ -1,38 +1,82 @@
 # Search Core
 
-한국어 웹 검색을 제공하는 독립 검색 서비스입니다. SearXNG와 네이버 상세 링크 파서를 사용하며, 검색 브리지가 결과 중복 제거, 페이지별 재시도, 보조 엔진의 요청 예산과 쿨다운을 처리합니다. 기존 웹소설 검색에 쓰이던 공식 상세 링크 우선 처리와 결과 필터를 유지합니다.
+Search Core는 한국어 웹 검색 결과를 JSON으로 반환하는 검색 서비스입니다. 기본 구성에서는 SearXNG가 Bing과 네이버에서 결과를 모으고, 검색 브리지가 페이지 요청과 재시도를 관리한 뒤 필터링과 중복 제거를 거쳐 결과를 반환합니다. 네이버 검색 카드에서는 작품 상세 페이지처럼 제목에 연결된 URL을 우선합니다.
 
-## 실행
+## 검색 흐름
 
-Python 3.11 이상과 Docker Compose v2가 필요합니다. 저장소 루트에서 다음 명령을 실행합니다.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/search-architecture-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/search-architecture.png">
+  <img src="docs/assets/search-architecture.png" alt="기본 요청은 호출자에서 검색 브리지와 SearXNG를 거쳐 Bing과 네이버로 향합니다. 브라우저 폴백은 Google과 네이버를 사용하며, 별도 OpenSERP 실험은 Google에 연결합니다.">
+</picture>
+
+[검색 아키텍처](docs/architecture.md)에서 재시도, 선택 수집기, 응답 진단 필드를 확인할 수 있습니다. 원본 웹소설 파서에 연결하려면 [연결 조건](docs/development.md#원본-파서-연결)을 참고하세요.
+
+## 로컬 실행
+
+Python 3.11 이상과 Docker Compose v2가 필요합니다. 아래 명령은 저장소 루트에서 PowerShell로 실행합니다.
 
 ```powershell
 python tools/search_core.py env
 docker compose up -d --build
-curl.exe http://127.0.0.1:19333/readyz
+Invoke-RestMethod -Uri 'http://127.0.0.1:19333/readyz'
 ```
 
-`env`는 SearXNG 키를 담은 로컬 `.env`를 생성합니다. 브리지는 `127.0.0.1:19333`, SearXNG 웹 UI는 `127.0.0.1:19400`에서 접근할 수 있습니다. `/healthz`는 브리지 실행 상태를, `/readyz`는 검색 백엔드 준비 상태를 반환합니다. 종료할 때는 `docker compose down`을 실행합니다.
+`env`는 루트의 `.env`에 `SEARXNG_SECRET` 값이 없을 때만 채웁니다. `/readyz` 응답에서 `status`가 `ok`이고 `searxng`가 `true`이면 기본 검색 경로가 준비됐습니다. HTTP 200에서도 본문은 `degraded`일 수 있습니다. 기동 직후라면 잠시 뒤 다시 조회하세요. 계속 `degraded`이면 `docker compose logs searchxng mcp-bridge`로 로그를 확인합니다.
 
-## 검색 API
+브리지 주소는 `http://127.0.0.1:19333`이고 SearXNG 웹 UI는 `http://127.0.0.1:19400`입니다. 종료할 때는 `docker compose down`을 실행합니다.
 
-`POST /mcp/search`에 `query`와 선택 필드 `num_results`, `purpose`를 보냅니다.
+## 검색 API 호출
+
+`POST /mcp/search`에 `query`를 JSON으로 보냅니다. `num_results`를 생략하면 최대 10개를 반환하며, 결과 필터가 용도를 참고하도록 `purpose`를 함께 보낼 수 있습니다.
 
 ```powershell
-$body = @{ query = 'SearXNG'; num_results = 5 } | ConvertTo-Json
-Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:19333/mcp/search' -ContentType 'application/json; charset=utf-8' -Body $body
+$body = @{ query = '웹소설'; num_results = 5 } | ConvertTo-Json
+$search = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:19333/mcp/search' -ContentType 'application/json; charset=utf-8' -Body $body
+$search.results | Select-Object title, url, engine
 ```
 
-응답의 `results`는 검색 결과입니다. `degraded`는 엔진 오류나 응답 저하를, `partial`은 저하 상태에서 보존한 결과가 있음을 나타냅니다. `search_dispatches`에 페이지·시도별 수집기, 전송 엔진, 보류 사유와 오류가 기록됩니다. 결과가 비어 있을 때는 이 필드를 함께 확인합니다. 기본 검색엔진은 Bing과 Naver이며, `.env`의 `MCP_SEARCH_ENGINES`, `MCP_SEARCH_FALLBACK_ENGINES`, `MCP_SEARCH_OPTIONAL_ENGINES`에 쉼표로 구분한 엔진 이름을 설정할 수 있습니다.
+결과가 적거나 비어 있으면 `degraded`, `partial`, `search_dispatches`를 함께 확인합니다. 기본 Compose에서는 Bing과 네이버를 사용합니다. 엔진을 바꾸려면 `.env`의 `MCP_SEARCH_ENGINES`와 `MCP_SEARCH_FALLBACK_ENGINES`에 이름을 쉼표로 구분해 적습니다. 예산과 쿨다운을 따로 적용할 엔진은 `MCP_SEARCH_OPTIONAL_ENGINES`에 지정합니다.
 
 ## 선택 구성
 
-- 브라우저 검색이 필요하면 `.env`에 `HEADLESS_SEARCH_ENABLED=1`을 추가하고 `docker compose --profile browser up -d --build`를 실행합니다.
-- Cloudflare WARP 경유가 필요하면 `docker compose -f compose.yml -f compose.warp.yml up -d --build`로 실행합니다. 브리지는 `127.0.0.1:19334`, SearXNG는 `127.0.0.1:19401`을 사용합니다. Compose v2.24.4 이상과 특권 모드의 Linux 컨테이너가 필요합니다. WARP가 정상 연결된 뒤 SearXNG를 시작하며 이후 연결이 끊기면 검색을 차단하는 기능은 없습니다. 종료할 때는 같은 `-f` 옵션으로 `down`을 실행합니다.
-- OpenSERP 0.8.19는 Google 수집기 비교용입니다. `docker compose -f docker/search-core/openserp.compose.yml up -d --build`로 `127.0.0.1:19490`에 띄울 수 있습니다. 브리지에서 시험하려면 `MCP_OPENSERP_GOOGLE_URL`에 컨테이너에서 접근 가능한 주소를 넣고 검색엔진 목록에 `google cse`를 추가합니다. 기준 브리지의 Google 설정은 그대로 두고 별도 실험에 사용합니다.
-- SearXNG 버전과 컨테이너 상태는 `python tools/search_core.py status`로 확인합니다. `python tools/search_core.py canary --url http://127.0.0.1:19400 --limit 3`은 소량의 실제 질의를 보내며, `python tools/search_core.py upgrade --no-promote`는 현재 이미지와 후보를 비교합니다.
+### 브라우저 폴백
 
-## 테스트
+`.env`에 `HEADLESS_SEARCH_ENABLED=1`을 추가하고 브라우저 프로필로 실행합니다. 브리지와 SearXNG의 호스트 포트는 기본 구성과 같습니다.
+
+```powershell
+docker compose --profile browser up -d --build
+# 종료
+docker compose --profile browser down
+```
+
+### Cloudflare WARP
+
+Compose v2.24.4 이상과 특권 모드로 실행할 수 있는 Linux 컨테이너 환경이 필요합니다. 브리지는 `127.0.0.1:19334`, SearXNG는 `127.0.0.1:19401`에서 접근합니다.
+
+```powershell
+docker compose -f compose.yml -f compose.warp.yml up -d --build
+# 종료
+docker compose -f compose.yml -f compose.warp.yml down
+```
+
+WARP에서 브라우저도 사용하려면 `.env`에 `HEADLESS_SEARCH_ENABLED=1`을 넣고 두 명령에 모두 `--profile browser`를 추가합니다. WARP 헬스체크는 시작 순서를 제어합니다. 기동 이후 연결이 끊긴 상태에서도 브리지는 검색 요청을 보낼 수 있습니다.
+
+### OpenSERP 비교 실험
+
+OpenSERP 0.8.19는 Google 결과를 비교하는 별도 Compose 프로젝트입니다. 호스트에서는 기본 포트 `19490`으로 접근합니다.
+
+```powershell
+docker compose -f docker/search-core/openserp.compose.yml up -d --build
+# 종료
+docker compose -f docker/search-core/openserp.compose.yml down
+```
+
+실험용 브리지의 `MCP_OPENSERP_GOOGLE_URL`에 그 컨테이너에서 접근할 수 있는 OpenSERP 기본 URL을 지정하면 어댑터가 활성화됩니다. SearXNG의 `google cse`와 비교하려면 OpenSERP URL을 비운 별도 검색 구성에서 `google cse`를 호출합니다. [OpenSERP 동작과 제약](docs/architecture.md#openserp-비교-경로)
+
+## 테스트와 운영 도구
+
+호스트 테스트 명령은 저장소 루트에서 실행합니다.
 
 ```powershell
 python -m pip install -r requirements.txt
@@ -40,6 +84,12 @@ $env:PYTHONPATH = (Resolve-Path src).Path
 python -B -m unittest discover -s tests
 ```
 
-HTTP 계약 테스트는 모의 검색 결과를 사용합니다. 네이버 파서 테스트는 고정 SearXNG 이미지 안에서, WARP 구성 테스트는 Docker Compose가 있는 환경에서 실행합니다.
+검색 API 테스트는 모의 응답을 사용하며 WARP 테스트는 Compose 설정을 렌더링해 검사합니다. 네이버 파서 테스트 3개는 SearXNG 런타임이 없는 환경에서 건너뜁니다. [고정 이미지에서 네이버 파서 테스트 실행](docs/development.md#네이버-파서-테스트)
 
-후속 작업과 파서 연결 조건은 [검색 코어 개발 계획](docs/development.md)에 있습니다. 네이버 엔진의 출처와 라이선스는 [외부 코드 출처](THIRD_PARTY_NOTICES.md)에서 확인할 수 있습니다.
+| 명령 | 확인 범위 |
+| --- | --- |
+| `python tools/search_core.py status` | 기본 Compose의 SearXNG 컨테이너, 고정 이미지, Docker Hub 태그를 조회합니다. |
+| `python tools/search_core.py canary --url http://127.0.0.1:19400 --limit 3` | SearXNG에 질의를 직접 보내 실제 검색엔진별 결과를 확인합니다. |
+| `python tools/search_core.py upgrade --no-promote` | 실행 중인 기본 Compose의 SearXNG와 별도 후보 컨테이너를 실제 질의로 비교합니다. 고정 이미지는 그대로 두고 `out/search_core_upgrades/`에 보고서를 저장합니다. |
+
+후속 작업과 검증 기록은 [개발 계획](docs/development.md), 네이버 엔진의 출처와 라이선스는 [외부 코드 출처](THIRD_PARTY_NOTICES.md)에 있습니다.

@@ -1,5 +1,7 @@
 # 검색 코어 개발 계획
 
+현재 구현과 검색 경로는 [검색 아키텍처](architecture.md), 기본 실행 방법은 [README](../README.md)에서 확인할 수 있다.
+
 ## 완료 조건
 
 - [x] 검색 브리지와 OpenSERP 어댑터를 원본 파서 없이 불러올 수 있게 분리한다.
@@ -23,6 +25,8 @@
 
 ## 독립 실행 검증
 
+2026-11-25에 별도 Compose 프로젝트로 기본 구성을 빌드하고 기동했다. 브리지 `19333/readyz`에서 `status: ok`, `searxng: true`를 확인했다. SearXNG `19400/healthz`는 HTTP 200, 브리지에 빈 검색어를 보낸 요청은 HTTP 400을 반환했다. 호스트 테스트 70개와 고정 이미지의 네이버 파서 테스트 3개가 통과했다. 브라우저·WARP·OpenSERP는 Compose 설정을 검사했다.
+
 2026-11-24에 `/readyz`와 `/healthz/deep`의 브라우저 준비 상태 판정을 수정했다. 브라우저 상태 응답이 HTTP 200이고 JSON 객체의 `status`가 `ok`일 때만 `headless_search=true`로 표시한다. `blocked`, 알 수 없거나 누락된 상태, 잘못된 JSON, 통신 실패는 준비 상태에서 제외한다. SearXNG 또는 설정으로 허용한 직접 검색 경로가 준비되면 전체 상태는 `ok`다. 모든 경로가 준비되지 않았을 때 두 API는 기존과 같이 HTTP 200과 본문의 `status: degraded`를 반환한다.
 
 수정 전에 두 API에서 차단·비정상 응답을 준비 완료로 처리하는 문제를 재현했다. 수정 후 `python -B -m unittest discover -s tests`에서 73개 중 70개가 통과했다. SearXNG 이미지가 필요한 네이버 파서 테스트 3개는 이 실행에서 건너뛰었다. 준비 상태 회귀는 모의 HTTP 응답으로 검증했다. [API 회귀 테스트](../tests/test_bridge_http_api.py)
@@ -30,3 +34,19 @@
 2026-11-23에 모의 HTTP 검색·CLI·Compose 구성 테스트 68개와 SearXNG 고정 이미지의 네이버 파서 테스트 3개가 통과했다. 브리지와 SearXNG를 별도 Compose 프로젝트에서 실행해 브리지 `19333/healthz`와 `19333/readyz`, SearXNG `19400/healthz`의 HTTP 200과 `readyz`의 SearXNG 연결 상태를 확인했다. 호스트 포트 리스너 PID는 둘 다 `3904`였고 Docker VM의 SearXNG PID는 `66968`, 브리지 PID는 `67203`이었다. 실행 로그와 정리 결과는 로컬 `out/search-core-verify-472672ab/PROCESS.json`에 있다.
 
 WARP, 브라우저, OpenSERP는 Compose 설정을 확인했다. 이 구성들의 기동과 실제 업스트림 검색은 독립 저장소에서 아직 검증하지 않았다.
+
+## 네이버 파서 테스트
+
+저장소 루트에서 `python tools/search_core.py env`로 `.env`를 준비한 뒤 PowerShell에서 실행한다. Compose가 선택한 SearXNG 이미지에 저장소의 네이버 엔진과 테스트 파일을 읽기 전용으로 마운트한다. 테스트는 고정 이미지의 Python 환경에서 HTML 예시를 파싱하며, 네트워크 없이 실행한다.
+
+```powershell
+$image = docker compose config --images searchxng
+$patch = (Resolve-Path docker/search-core/searxng/engines/naver.py).Path
+$test = (Resolve-Path tests/test_searxng_naver_parser.py).Path
+docker run --rm --network none --env PYTHONPATH=/usr/local/searxng `
+  --env PYTHONPYCACHEPREFIX=/tmp/searxng-pycache `
+  --entrypoint /usr/local/searxng/.venv/bin/python `
+  --mount "type=bind,source=$patch,target=/usr/local/searxng/searx/engines/naver.py,readonly" `
+  --mount "type=bind,source=$test,target=/tmp/test_searxng_naver_parser.py,readonly" `
+  $image -B /tmp/test_searxng_naver_parser.py -v
+```
