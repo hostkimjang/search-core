@@ -26,6 +26,32 @@ Search Core는 검색어를 받아 결과의 제목, URL, 검색 요약을 반�
 
 브리지는 `MCP_SEARCH_OPTIONAL_ENGINES`에 지정한 엔진의 요청 예산과 쿨다운을 프로세스 메모리에서 관리합니다. 추가 페이지와 재시도를 포함해 전송할 때마다 엔진별 예산을 차감합니다. 예산을 다 썼거나 쿨다운 중이면 해당 엔진을 이번 전송에서 제외합니다. `MCP_SEARCH_OPTIONAL_BUCKET=0`이면 쿨다운만 적용합니다. 선택 엔진의 오류는 별도 필드에 기록하며 `degraded` 판정에는 반영하지 않습니다.
 
+### 차단 게이트와 솔버 스택
+
+`SOLVERKIT_SOLVER_ENABLED=1`(레거시 `BROWSER_SOLVER_ENABLED` 폴백)일 때만 동작한다(기본 off — 꺼져 있으면 위 재시도·차단 취급이 그대로다). 이식 키트 `src/llm_batch/solverkit/`(vulnforge 검색 브라우저 솔버 스택, 표준 라이브러리 전용 — 출처는 [외부 코드 출처](../THIRD_PARTY_NOTICES.md)) 위에서 `src/llm_batch/mcp_bridge/solver_gate.py`가 브리지 호스트 계약을 조립한다.
+
+- **감지(엔진별 설정 가능)**: 키트 감지 규칙의 엔진 일반화. 구글 `/sorry/` 규칙은 프리셋으로 보존하고, bing·네이버 문구 마커는 브라우저 서비스 `GOOGLE_BLOCK_MARKERS` 계열에서 보수적 기본값을 물렸다. `MCP_SOLVER_BLOCK_SIGNALS`(JSON)로 엔진별 확장·교체한다. 관측 지점: SearXNG `unresponsive_engines`, 엔드포인트 HTTP 403·429, 빈 결과+스로틀 의심(소프트), 브라우저 폴백의 `blocked` 보고(`block_path=browser`).
+- **게이트**: 엔진·엔드포인트 길별 상태(strikes·blocked·circuit — 키트 `LiveRouteState` 모양). 강신호는 지수 백오프 쿨다운(상한 클램프)을 열고, 연속 실패가 쌓이면 서킷을 열어 만료 후 프로브 1회를 허용한다(성공하면 닫힘, 실패하면 재오픈). 차단 중이면 해당 엔진·엔드포인트를 전송에서 빼고 `search_dispatches[].solver_dropped`에 남기며, 다 막히면 우회한다(가용성 우선). 결과를 낸 엔진은 카운터를 리셋한다.
+- **영속화**: `MCP_SOLVER_GATE_STATE`(SQLite WAL)에 시계 변환(mono↔wall)된 상태를 저장해 재시작 후에도 쿨다운 잔여·서킷·스트라이크가 연속된다(만료 항목은 버리고 상한으로 클램프). 쓰기 실패는 경고 후 메모리 전용으로 강등되며 다음 주기에 재시도한다. 검색 종료 시 주기 flush, 프로세스 종료 시 최종 저장.
+- **정규화·장부**: 차단 기록은 `normalized_block`/`block_path` 축으로 환원된다 — 같은 차단이 searxng·browser 경로에서 각각 관측돼도 공통 축으로 모이고(키트 매핑 표의 사본을 bing·naver 축으로 확장), 미확인 유형은 `other`로 둔다. `MCP_SOLVER_LEDGER_DIR`에 랩 규약 `attempts.jsonl`/`vlm_calls.jsonl`이 기록된다(게이트 판정은 `mode=solver_gate`, 체인 시도는 `mode=solver`, VLM 호출은 프로젝트 표준 필드).
+- **VLM·체인(선택)**: 분류 프로바이더는 `SOLVERKIT_LLM_BASE_URL`/`SOLVERKIT_LLM_MODEL` 등으로 주입한다(레거시 `LLM_*` 폴백 — 키트 규약). 페이지 표면(`server.SOLVER_PAGE_FACTORY`)이 주입된 경우에만 차단 경로를 먼저 화면 신호로 확인한다 — 정상이면 낡은 신호로 보고 리셋하고, 챌린지 계열이면 해결 체인을 부른다. 예산 계약은 브리지가 요청 데드라인에서 주입하고, 헬스체크 게이트(VLM `/models` 프로브) 실패는 예산 미소진 PENDING 에스컬레이션으로 돌려준다. 기본 배포에는 페이지 표면이 없어 감지·게이트·기록·에스컬레이션 구조 단계만 돈다. 행동기(클릭·입력)는 액션 화이트리스트 `actor_*` 토큰 뒤에 있으며 기본 off다.
+- **준비 상태 정합**: `/readyz`는 켜졌을 때만 `solver` 필드(길별 상태·저장소 강등·VLM 건강 마지막 값)를 노출하고 전체 `ok`/`degraded` 판정을 뒤집지 않는다 — 선택 엔진 오류 처리 원칙과 같은 계열이다(준비 상태의 브라우저 건강 신호 규율, 커밋 142b76e).
+
+| 환경 변수 | 역할 | 기본값 |
+| --- | --- | --- |
+| `SOLVERKIT_SOLVER_ENABLED` | 마스터 스위치(레거시 `BROWSER_SOLVER_ENABLED` 폴백) | off |
+| `SOLVERKIT_LLM_BASE_URL` · `SOLVERKIT_LLM_MODEL` · `SOLVERKIT_LLM_API_KEY` | VLM 분류 프로바이더(레거시 `LLM_*` 폴백) | 미설정(에스컬레이션) |
+| `SOLVERKIT_VISION` | 비전 미지원 시 DOM 휴리스틱 저하 경로 | 1 |
+| `SOLVERKIT_ACTIONS` | 액션 화이트리스트(`actor_*` 클릭 권한은 명시적 활성화) | 구조 5종 |
+| `MCP_SOLVER_GATE_STATE` | 게이트 상태 SQLite 경로(재시작 복원) | 빈 값(메모리 전용) |
+| `MCP_SOLVER_LEDGER_DIR` | 장부 디렉터리(JSONL) | 빈 값(기록 없음) |
+| `MCP_SOLVER_BLOCK_SIGNALS` | 엔진별 차단 신호 확장(JSON) | 프리셋 |
+| `MCP_SOLVER_COOLDOWN_SEC` · `MCP_SOLVER_COOLDOWN_MAX_SEC` | 쿨다운 밑변·상한(초) | 900 · 7200 |
+| `MCP_SOLVER_STRIKE_THRESHOLD` | 소프트 스로틀 에스컬레이션 임계(강신호는 첫 신호부터 쿨다운) | 2 |
+| `MCP_SOLVER_CIRCUIT_FAILS` | 서킷 오픈 연속 실패 수 | 3 |
+
+롤백: `.env`의 `SOLVERKIT_SOLVER_ENABLED`를 비운다(완전 no-op — 기존 재시도·백오프·보조 엔진 예산 코드가 그대로다).
+
 ## 선택 수집기와 네트워크
 
 ### 브라우저 폴백
