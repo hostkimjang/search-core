@@ -6,7 +6,7 @@ import time
 import json
 from html.parser import HTMLParser
 from itertools import zip_longest
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 import random
@@ -20,6 +20,7 @@ import sys
 
 from .openserp import ENGINE_LABEL as _OPENSERP_GOOGLE_ENGINE
 from .openserp import OpenSerpError, search_google as search_openserp_google
+from . import solver_gate
 
 # ── UA 로테이션: 업스트림 차단 회피를 위해 실제 브라우저 UA를 순환 사용 ──
 _BROWSER_USER_AGENTS = [
@@ -516,6 +517,7 @@ def _split_optional_unresponsive(data: Any, optional_engines: set) -> Any:
 def _dispatch_searxng_page(
     endpoint: str, params: Dict[str, str], headers: Dict[str, str], timeout_sec: float,
     optional_engines: set, attempt: int, dispatches: List[Dict[str, Any]],
+    solver_dropped: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
     params = dict(params)
     engines = params.get("engines")
@@ -531,6 +533,8 @@ def _dispatch_searxng_page(
         "optional_skipped": skipped,
     }
     dispatches.append(record)
+    if solver_dropped:
+        record["solver_dropped"] = solver_dropped
     optional_failed = []
     started = time.monotonic()
     try:
@@ -1626,6 +1630,13 @@ def _build_search_preview_items(items: List[Dict[str, Any]], *, limit: int = 5) 
     return preview
 
 
+# ── 솔버 스택 접목: 차단 게이트(기본 off — SOLVERKIT_SOLVER_ENABLED로 켠다) ──
+# 페이지 표면 주입 지점 — callable이면 차단된 경로에 솔버 체인을 부를 수 있다(기본 없음:
+# 감지·게이트·기록·에스컬레이션 구조 단계만 동작). 브라우저 서비스/원격 CDP 래퍼 연결 지점.
+SOLVER_PAGE_FACTORY: Optional[Callable[[], Any]] = None
+_SOLVER_GATE = solver_gate.SolverGate.from_env()
+
+
 @app.get("/readyz")
 @app.get("/healthz/deep")
 def readyz():
@@ -1657,7 +1668,7 @@ def readyz():
             )
     headless_ok = _headless_health_ok()
     direct_fallback_ready = _direct_search_fallback_readyz_ok()
-    return {
+    payload: Dict[str, Any] = {
         "status": "ok" if (any_ok or headless_ok or direct_fallback_ready) else "degraded",
         "searxng": any_ok,
         "headless_search": headless_ok,
@@ -1665,6 +1676,11 @@ def readyz():
         "direct_search_degraded_provider": bool(direct_fallback_ready and not any_ok and not headless_ok),
         "checks": checks,
     }
+    if _SOLVER_GATE.enabled:
+        # 솔버 건강 신호는 별도 필드로만 노출한다 — 전체 ok/degraded 판정은 건드리지 않는다
+        # (선택 엔진 오류 처리 원칙과 같은 계열, 커밋 142b76e의 준비 상태 정합).
+        payload["solver"] = _SOLVER_GATE.status()
+    return payload
 
 
 def _headless_health_ok() -> bool:
@@ -1708,6 +1724,20 @@ def mcp_search(request: SearchRequest) -> Dict[str, Any]:
     soft_fail = _env_bool("MCP_SEARCH_SOFT_FAIL", True)
     timeout_sec = float(os.getenv("MCP_SEARCH_TIMEOUT_SEC", "20"))
     endpoint_candidates = _active_searchxng_urls()
+    if _SOLVER_GATE.enabled:
+        # 솔버 게이트: 차단 중(쿨다운·서킷·소프트 스로틀)인 엔드포인트를 후보에서 뺀다(기본 off — 불변).
+        kept_urls, dropped_endpoints = _SOLVER_GATE.gated_endpoints(endpoint_candidates)
+        if dropped_endpoints and kept_urls:
+            endpoint_candidates = kept_urls
+            try:
+                print(
+                    "[mcp-bridge] solver gate: endpoints skipped: "
+                    + json.dumps(dropped_endpoints, ensure_ascii=False),
+                    file=sys.stderr,
+                    flush=True,
+                )
+            except Exception:
+                pass
     # 기본 엔진을 명시해 인스턴스 기본값(yahoo/wikidata 등) 유입을 방지한다.
     # presearch는 access denied가 반복되어 모든 검색을 degraded로 만들 수 있어 기본값에서 제외한다.
     # CAPTCHA가 잦은 startpage/duckduckgo/brave는 기본값에서 제외한다.
@@ -1785,14 +1815,24 @@ def mcp_search(request: SearchRequest) -> Dict[str, Any]:
             _clean_q = re.sub(r"site:\S+\s*(?:OR\s+site:\S+\s*)*", "", _orig_q).strip()
             if _clean_q:
                 req_params["q"] = _clean_q
+        # 솔버 게이트: 차단 중(쿨다운·서킷 오픈)인 엔진을 이번 전송에서 뺀다(기본 off — 불변).
+        solver_dropped: List[Dict[str, Any]] = []
+        if _SOLVER_GATE.enabled:
+            kept_csv, solver_dropped = _SOLVER_GATE.gated_engines(req_params.get("engines", ""))
+            if solver_dropped and kept_csv:
+                req_params["engines"] = kept_csv
         try:
             response_data = _dispatch_searxng_page(
                 used_endpoint, req_params, headers, timeout_sec, optional_engines, attempts, dispatches,
+                solver_dropped=solver_dropped,
             )
             if response_data is None:
                 data = {"errors": ["no_eligible_searxng_engines"]}
                 break
             data = response_data
+            # 솔버 게이트: 응답에서 엔진 신호를 관측한다(정지 오류→차단, 결과 있음→리셋).
+            if _SOLVER_GATE.enabled:
+                solver_gate.observe_searxng_response(_SOLVER_GATE, data, dispatches[-1])
         except httpx.HTTPError as exc:
             # 원인을 파악할 수 있게 stderr에 세부 내용을 남긴다.
             try:
@@ -1807,6 +1847,9 @@ def mcp_search(request: SearchRequest) -> Dict[str, Any]:
             status_code = None
             if isinstance(exc, httpx.HTTPStatusError):
                 status_code = int(exc.response.status_code)
+            # 솔버 게이트: 엔드포인트 길의 상태 신호(403·429)를 기록한다(기본 off — 불변).
+            if _SOLVER_GATE.enabled:
+                _SOLVER_GATE.observe_http_status(used_endpoint, status_code)
             # 일부 퍼블릭 인스턴스는 /search JSON API를 비활성화(404)한다.
             # 이런 경우 현재 인스턴스를 건너뛰고 다음 시도로 넘어간다.
             if status_code == 404 and attempt < max_retries:
@@ -1860,6 +1903,7 @@ def mcp_search(request: SearchRequest) -> Dict[str, Any]:
                 try:
                     page_data = _dispatch_searxng_page(
                         used_endpoint, page_params, headers, timeout_sec, optional_engines, attempts, dispatches,
+                        solver_dropped=solver_dropped,
                     )
                 except httpx.HTTPError as exc:
                     status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
@@ -1913,6 +1957,9 @@ def mcp_search(request: SearchRequest) -> Dict[str, Any]:
         # 로컬 인스턴스에서 저하/빈결과 감지 시 → 다음 시도부터 원격으로 전환
         if used_endpoint == local_endpoint and (degraded or (empty_result and possible_throttle)):
             _local_degraded = True
+        if _SOLVER_GATE.enabled and empty_result and possible_throttle:
+            # 200+빈결과+스로틀 의심 — 소프트 신호(짧은 쿨다운, 서킷은 열지 않는다).
+            _SOLVER_GATE.observe_soft_throttle(used_endpoint)
 
         # 한국어 질의에서 naver 단독 무결과일 때는 1회 fallback 엔진으로 재시도한다.
         if (
@@ -1989,6 +2036,14 @@ def mcp_search(request: SearchRequest) -> Dict[str, Any]:
         headless_payload = _call_headless_search(request.query, num_results, request.purpose)
         headless_blocked = bool(headless_payload.get("blocked"))
         headless_error = str(headless_payload.get("error") or "")
+        if headless_blocked and _SOLVER_GATE.enabled:
+            # 브라우저 길의 차단 보고를 게이트에 합류시킨다 — 같은 차단을 searxng·browser
+            # 경로에서 각각 관측해도 정규화 축(normalized_block/block_path)으로 환원된다.
+            provider = str(headless_payload.get("provider") or "").strip().lower()
+            engine = "naver" if provider == "naver" else "google"
+            _SOLVER_GATE.observe_unresponsive(
+                engine, detail="headless blocked (provider=%s)" % (provider or "unknown"), source="browser",
+            )
         headless_items = _normalize_headless_items(headless_payload, request.query, request.purpose)
         headless_count = len(headless_items)
         headless_used = True
@@ -2065,6 +2120,26 @@ def mcp_search(request: SearchRequest) -> Dict[str, Any]:
         except Exception:
             pass
 
+    # 솔버 체인: 페이지 표면이 주입된 경우에만 차단 경로를 해결 시도한다(기본 없음 —
+    # 구조 단계만 동작). 통과면 게이트 카운터를 리셋하고, 실패·대기는 에스컬레이션으로 남긴다.
+    if _SOLVER_GATE.enabled and SOLVER_PAGE_FACTORY is not None:
+        deadline = started + timeout_sec  # 호스트 예산 계약: 요청 데드라인을 체인에 주입
+        for route, _category in _SOLVER_GATE.blocked_routes():
+            outcome = solver_gate.run_solver_for_route(
+                _SOLVER_GATE, route, deadline=deadline,
+                page_factory=SOLVER_PAGE_FACTORY,
+            )
+            if outcome is not None:
+                try:
+                    print(
+                        "[mcp-bridge] solver: route=%s cleared=%s category=%s"
+                        % (route, outcome.get("cleared"), outcome.get("category")),
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                except Exception:
+                    pass
+
     results: List[Dict[str, Any]] = []
     # 요청한 개수만큼만 반환 (SearXNG가 더 많이 반환할 수 있음)
     for item in filtered_items[:num_results]:
@@ -2092,6 +2167,8 @@ def mcp_search(request: SearchRequest) -> Dict[str, Any]:
         dispatch for dispatch in reversed(dispatches)
         if dispatch["provider"] == "searxng" and dispatch["page"] == 1
     )
+    if _SOLVER_GATE.enabled:
+        _SOLVER_GATE.flush_if_due()
     return {
         "query": request.query,
         "results": results,
@@ -2151,6 +2228,15 @@ def health_check() -> Dict[str, Any]:
         "searchxng_url": SEARCHXNG_URL,
         "headless_search_enabled": HEADLESS_SEARCH_ENABLED,
     }
+
+
+@app.on_event("shutdown")
+def _shutdown_solver_gate() -> None:
+    """종료 시 게이트 상태 최종 저장(키트 flush 규율 — 종료 훅에 연결)."""
+    try:
+        _SOLVER_GATE.final_flush()
+    except Exception:
+        pass
 
 
 def main() -> None:
