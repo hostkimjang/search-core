@@ -285,4 +285,3 @@ class ChainHookIntegrationTest(BridgeSolverGraftTest):
 
 if __name__ == "__main__":
     unittest.main()
-

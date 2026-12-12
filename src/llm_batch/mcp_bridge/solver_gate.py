@@ -790,4 +790,3 @@ def run_solver_for_route(
         gate.record_escalation(route, outcome.category, source="other",
                                detail=str(getattr(outcome.verdict, "reason", "") or "")[:160])
     return solver
-

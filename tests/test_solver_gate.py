@@ -518,4 +518,3 @@ class KitReasonBoundaryTest(unittest.TestCase):
         self.assertEqual(sg._kit_reason_to_block_type("captcha widget"), "captcha_widget")
         self.assertEqual(sg._kit_reason_to_block_type("block text: unusual traffic"), "captcha_text")
         self.assertEqual(sg._kit_reason_to_block_type("새 화면 차단"), "captcha_text")
-
