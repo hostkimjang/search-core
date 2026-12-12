@@ -6,3 +6,6 @@ __pycache__/
 .venv/
 .pytest_cache/
 out/
+/src/llm_batch/solverkit/build/
+/src/llm_batch/solverkit/dist/
+/src/llm_batch/solverkit/*.egg-info/

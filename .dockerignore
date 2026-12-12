@@ -5,3 +5,6 @@
 .pytest_cache
 **/__pycache__
 out
+src/llm_batch/solverkit/build
+src/llm_batch/solverkit/dist
+src/llm_batch/solverkit/*.egg-info
